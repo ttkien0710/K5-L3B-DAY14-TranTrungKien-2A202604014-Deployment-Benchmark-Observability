@@ -172,6 +172,33 @@ X-XSS-Protection: 1; mode=block
 
 ---
 
+## Part 3: Cloud Deployment
+
+### Exercise 3.1 / 3.2: Deploy Agent lên Cloud (Render)
+
+- **Platform:** Render (deploy trực tiếp từ `06-lab-complete/` bằng Docker + Render Redis).
+- **Public URL:** https://k5-l3b-day14-trantrungkien-2a202604014.onrender.com
+- **Screenshots:**
+  - [Dashboard](screenshots/dashboard.png)
+  - [Service running](screenshots/running.png)
+  - [Test results](screenshots/test.png)
+
+**So sánh `railway.toml` và `render.yaml`:**
+
+| Tiêu chí | `railway.toml` | `render.yaml` |
+|---|---|---|
+| **Định dạng** | TOML | YAML (Blueprint IaC) |
+| **Cách khai báo build** | `[build] builder = "DOCKERFILE"` | `runtime: docker` (hoặc `python` với `buildCommand` / `startCommand`) |
+| **Health check** | `[deploy] healthcheckPath = "/health"` | `healthCheckPath: /health` |
+| **Quản lý Redis & Env** | Thêm Redis service trên UI/CLI và nối `REDIS_URL` qua Variables | Có thể khai báo luôn `type: redis` và `envVars` (`sync: false` / `generateValue: true`) trong cùng file YAML |
+
+### Exercise 3.3: Google Cloud Run Pipeline (`03-cloud-deployment/production-cloud-run/`)
+
+- `cloudbuild.yaml` định nghĩa pipeline CI/CD 4 bước tự động khi push lên `main`: (1) chạy `pytest` trên `python:3.11-slim`, (2) build Docker image gắn tag `$COMMIT_SHA` và `latest` có cache, (3) push image lên Container Registry (`gcr.io/$PROJECT_ID/ai-agent`), và (4) gọi `gcloud run deploy` với `min-instances=1`, `max-instances=10`, inject secret từ Secret Manager.
+- `service.yaml` mô tả cấu hình Knative/Cloud Run chi tiết: giới hạn tài nguyên (`cpu: 1`, `memory: 512Mi`), `containerConcurrency: 80`, lấy `OPENAI_API_KEY` và `AGENT_API_KEY` qua `secretKeyRef`, và cấu hình `livenessProbe` (`/health`) cùng `startupProbe` (`/ready`).
+
+---
+
 ## Part 4: API Security
 
 ### Exercise 4.1: API Key Authentication (`04-api-gateway/develop/app.py`)
@@ -424,3 +451,7 @@ Kết quả chạy `python check_production_ready.py` trong WSL2:
   - *Hỏi gì:* Hỏi AI rà soát hợp đồng chấm điểm của `06-lab-complete/README.md` (cụ thể là yêu cầu `uvicorn` làm PID 1 cho `docker stop`, cấu trúc JSON log, và cách dùng Redis sorted set cho rate limit).
   - *Nhận gì:* Được gợi ý dùng `exec uvicorn ...` trong `CMD` của `Dockerfile`, `uuid` kết hợp timestamp cho member của sorted set trong Redis, và `secrets.compare_digest` khi kiểm tra `X-API-Key`.
   - *Tự sửa & kiểm tra:* Tự hoàn thiện các file trong `06-lab-complete/app/` (`config.py`, `redis_client.py`, `auth.py`, `rate_limiter.py`, `cost_guard.py`, `main.py`) cùng `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `.env.example`, `railway.toml`; chạy `python check_production_ready.py` chế độ đầy đủ trong WSL2 đạt `PASS 12/12` (`41/41 checks passed`, image `238 MB`).
+- **CP6 (Part 3):**
+  - *Hỏi gì:* Hỏi AI kiểm tra sự khác nhau giữa `railway.toml` và `render.yaml` khi deploy thư mục `06-lab-complete/` và tóm tắt pipeline trong `cloudbuild.yaml` / `service.yaml`.
+  - *Nhận gì:* Được đối chiếu cấu trúc khai báo build, healthcheck, secret (`sync: false` / `generateValue: true`) và các bước CI/CD trên Cloud Run.
+  - *Tự sửa & kiểm tra:* Tự tạo Redis và Web Service trên Render trỏ vào `06-lab-complete`, cấu hình `AGENT_API_KEY` và `REDIS_URL` trên dashboard, chạy `curl` kiểm thử `/health` (200), `/ready` (200), `/ask` thiếu key (401) và có key (200), lưu 3 ảnh vào `screenshots/*.png`, chạy lại `check_production_ready.py --public-url` để xác nhận URL public hoạt động và hoàn thiện `DEPLOYMENT.md`.
