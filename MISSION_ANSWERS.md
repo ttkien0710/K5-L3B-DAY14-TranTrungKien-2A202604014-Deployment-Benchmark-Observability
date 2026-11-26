@@ -172,6 +172,129 @@ X-XSS-Protection: 1; mode=block
 
 ---
 
+## Part 4: API Security
+
+### Exercise 4.1: API Key Authentication (`04-api-gateway/develop/app.py`)
+
+Chạy server với `AGENT_API_KEY=secret-key-123 python app.py`:
+
+1. **Không có `X-API-Key` (`401 Unauthorized`):**
+```bash
+curl -i -s -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question": "Hello"}'
+```
+```text
+HTTP/1.1 401 Unauthorized
+date: Thu, 26 Nov 2026 09:02:06 GMT
+server: uvicorn
+content-length: 67
+content-type: application/json
+
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+```
+
+2. **Có `X-API-Key` hợp lệ (`200 OK`):**
+```bash
+curl -i -s -X POST http://localhost:8000/ask -H "X-API-Key: secret-key-123" -H "Content-Type: application/json" -d '{"question": "Hello"}'
+```
+```text
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:02:06 GMT
+server: uvicorn
+content-length: 122
+content-type: application/json
+
+{"question":"Hello","answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+```
+
+### Exercise 4.2: JWT Authentication (`04-api-gateway/production/`)
+
+1. **Flow trong `auth.py`:** `POST /auth/token` xác thực `username`/`password` (tài khoản `student` / `demo123` có `role="user"`), ký JWT bằng thuật toán `HS256` với payload gồm `sub`, `role`, `iat`, `exp` (hết hạn sau 60 phút). Khi gọi `POST /ask`, `verify_token` giải mã và kiểm tra chữ ký + thời hạn token từ header `Authorization: Bearer <token>`.
+
+2. **Gọi `/ask` không có token (`401 Unauthorized`):**
+```bash
+curl -i -s -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question": "Explain JWT"}'
+```
+```text
+HTTP/1.1 401 Unauthorized
+date: Thu, 26 Nov 2026 09:02:08 GMT
+server: uvicorn
+www-authenticate: Bearer
+content-length: 76
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"detail":"Authentication required. Include: Authorization: Bearer <token>"}
+```
+
+3. **Lấy token tại `POST /auth/token` và gọi `/ask` (`200 OK`):**
+```bash
+TOKEN="<masked-jwt-token>"
+curl -i -s -X POST http://localhost:8000/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"question": "Explain JWT"}'
+```
+```text
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:02:08 GMT
+server: uvicorn
+content-length: 215
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"question":"Explain JWT","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":9,"budget_remaining_usd":2.1e-05}}
+```
+
+### Exercise 4.3: Rate Limiting (`04-api-gateway/production/rate_limiter.py`)
+
+- **Thuật toán:** Sliding Window Counter — lưu danh sách timestamp các request của từng `user_id` trong `deque`, mỗi lần kiểm tra sẽ loại bỏ các timestamp cũ hơn `now - window_seconds`.
+- **Giới hạn:** `rate_limiter_user` cho phép `10` requests / `60` giây; `rate_limiter_admin` cho phép `100` requests / `60` giây.
+- **Phân quyền / bypass cho admin:** Trong `app.py`, kiểm tra `role == "admin"` để chuyển sang `rate_limiter_admin` (hoặc bỏ qua bước `limiter.check()` nếu muốn bypass hoàn toàn).
+
+Kết quả chạy vòng lặp gọi `/ask` với token của `student`:
+```text
+req 2 -> HTTP 200
+req 3 -> HTTP 200
+req 4 -> HTTP 200
+req 5 -> HTTP 200
+req 6 -> HTTP 200
+req 7 -> HTTP 200
+req 8 -> HTTP 200
+req 9 -> HTTP 200
+req 10 -> HTTP 200
+req 11 -> HTTP 429
+```
+
+Response đầy đủ khi vượt giới hạn (`429 Too Many Requests`):
+```text
+HTTP/1.1 429 Too Many Requests
+date: Thu, 26 Nov 2026 09:02:09 GMT
+server: uvicorn
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1795683790
+retry-after: 59
+content-length: 98
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
+```
+
+### Exercise 4.4: Cost Guard (`04-api-gateway/production/cost_guard.py`)
+
+- **Cách hoạt động:** `CostGuard` theo dõi `input_tokens` và `output_tokens` theo từng `user_id` mỗi ngày (`UsageRecord`), tính chi phí theo đơn giá token (`PRICE_PER_1K_INPUT_TOKENS`, `PRICE_PER_1K_OUTPUT_TOKENS`). Trước khi gọi LLM, `check_budget()` kiểm tra tổng chi phí toàn hệ thống (`global_daily_budget_usd = $10.0`, vượt thì trả `503`) và ngân sách ngày của từng user (`daily_budget_usd = $1.0`, vượt thì trả `402 Payment Required`), đồng thời log cảnh báo khi đạt `80%`. Sau khi LLM trả lời, `record_usage()` cộng dồn token và chi phí.
+- **Triển khai production:** Lưu mức chi tiêu vào Redis (ví dụ key `budget:{user_id}:{YYYY-MM}` hoặc theo ngày kèm TTL) bằng `incrbyfloat` thay vì dict trong RAM để không mất dữ liệu khi restart và dùng chung được giữa nhiều instance.
+- **Tại sao cần cả Rate Limit và Cost Guard:** Rate limit kiểm soát **tốc độ** request (chống spam/DoS, bảo vệ CPU/băng thông), còn Cost Guard kiểm soát **tiền** (ngân sách LLM). Một user gọi chậm đúng rate limit nhưng gửi prompt/context rất dài vẫn có thể làm đội chi phí nếu thiếu Cost Guard; ngược lại có Cost Guard nhưng thiếu Rate limit thì server vẫn dễ bị quá tải bởi lượng request lớn.
+
+---
+
 ## AI log
 
 - **CP1 (Part 1):**
@@ -182,3 +305,7 @@ X-XSS-Protection: 1; mode=block
   - *Hỏi gì:* Hỏi AI kiểm tra lại giải thích về cơ chế Docker layer cache (`COPY requirements.txt` trước `COPY . .`), sự khác nhau giữa `CMD` và `ENTRYPOINT`, và cách tính % chênh lệch kích thước image giữa single-stage và multi-stage.
   - *Nhận gì:* Được nhắc lưu ý kiểm tra trạng thái `healthy` của `agent` trước khi gọi qua Nginx để tránh lỗi `502 Bad Gateway` lúc container vừa khởi động.
   - *Tự sửa & kiểm tra:* Tự build `my-agent:develop` (`1.67GB`) và `my-agent:advanced` (`240MB`) trong WSL2, chạy container develop để test `/ask`, bật stack Docker Compose (`nginx`, `agent`, `redis`, `qdrant`), test `/health` và `/ask` qua Nginx rồi dọn stack bằng `docker compose down -v`.
+- **CP3 (Part 4):**
+  - *Hỏi gì:* Hỏi AI kiểm tra lại sự khác biệt về vai trò giữa Rate Limit (`429`) và Cost Guard (`402`) trong kiến trúc bảo vệ API LLM.
+  - *Nhận gì:* Được nhắc chú ý sử dụng endpoint `/auth/token` với tài khoản `student` / `demo123` trong `04-api-gateway/production/auth.py` và che token trước khi lưu output vào bài.
+  - *Tự sửa & kiểm tra:* Tự đọc `auth.py`, `rate_limiter.py`, `cost_guard.py`, cài `requirements.txt` vào `~/.venv-day14` trong WSL2, chạy cả bản `develop` và `production`, tự chạy vòng lặp `curl -i` kiểm chứng đủ các mã `401`, `200`, `429` và tổng hợp câu trả lời vào `MISSION_ANSWERS.md`.
