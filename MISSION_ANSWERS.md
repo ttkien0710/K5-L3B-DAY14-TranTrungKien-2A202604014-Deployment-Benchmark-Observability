@@ -295,6 +295,86 @@ referrer-policy: strict-origin-when-cross-origin
 
 ---
 
+## Part 5: Scaling & Reliability
+
+### Exercise 5.1 & 5.2: Health checks & Graceful shutdown (`05-scaling-reliability/develop/app.py`)
+
+- **Liveness (`/health`) vs Readiness (`/ready`):**
+  - `GET /health` (Liveness probe) kiểm tra tiến trình ứng dụng còn sống hay không; nếu fail liên tục, platform/orchestrator sẽ restart container.
+  - `GET /ready` (Readiness probe) kiểm tra instance đã sẵn sàng nhận traffic chưa (ví dụ đã khởi tạo xong, kết nối được Redis/DB, chưa ở trạng thái shutdown); nếu trả `503`, load balancer tạm ngừng route request mới vào instance đó mà không restart container.
+
+- **Graceful shutdown:** Khi nhận `SIGTERM` (`signal 15`), `lifespan` chuyển `_is_ready = False` để `/ready` trả `503` (ngừng nhận request mới từ load balancer) và chờ `_in_flight_requests` về `0` (tối đa 30s) trước khi đóng process.
+
+Kết quả chạy kiểm thử bản `develop` trong WSL2:
+- `GET /health`: `{"status":"ok","uptime_seconds":0.7,"version":"1.0.0","environment":"development","timestamp":"2026-11-26T09:30:59.806412+00:00","checks":{"memory":{"status":"ok","note":"psutil not installed"}}}`
+- `GET /ready`: `{"ready":true,"in_flight_requests":1}`
+- Log khi gửi `kill -TERM`:
+```text
+INFO:     Waiting for application shutdown.
+2026-11-26 16:31:00,006 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 16:31:00,006 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [4795]
+2026-11-26 16:31:00,006 INFO Received signal 15 — uvicorn will handle graceful shutdown
+```
+
+### Exercise 5.3–5.5: Stateless design & Load balancing (`05-scaling-reliability/production/`)
+
+- **Vì sao state trong RAM hỏng khi chạy nhiều instance:** Mỗi container/instance có vùng nhớ RAM độc lập. Nếu lưu `conversation_history` trong RAM của từng instance, khi Nginx load balancer điều phối các request liên tiếp của cùng một session sang các instance khác nhau, instance mới sẽ không thấy lịch sử hội thoại trước đó, dẫn đến mất ngữ cảnh hoặc lỗi session. Khi tách state ra Redis dùng chung, mọi instance đều stateless và đọc/ghi cùng một nguồn dữ liệu.
+
+- **Kết quả chạy `docker compose -p k5-day14-scaling up -d --build --scale agent=3` và `python test_stateless.py`:**
+```text
+============================================================
+Stateless Scaling Demo
+============================================================
+
+Session ID: cd029c01-e652-43d6-97e3-39b88793d244
+
+Request 1: [instance-415ad0]
+  Q: What is Docker?
+  A: Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!...
+
+Request 2: [instance-9fd78a]
+  Q: Why do we need containers?
+  A: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận....
+
+Request 3: [instance-415ad0]
+  Q: What is Kubernetes?
+  A: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận....
+
+Request 4: [instance-6ab913]
+  Q: How does load balancing work?
+  A: Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé....
+
+Request 5: [instance-9fd78a]
+  Q: What is Redis used for?
+  A: Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ O...
+
+------------------------------------------------------------
+Total requests: 5
+Instances used: {'instance-6ab913', 'instance-415ad0', 'instance-9fd78a'}
+✅ All requests served despite different instances!
+
+--- Conversation History ---
+Total messages: 10
+  [user]: What is Docker?...
+  [assistant]: Container là cách đóng gói app để chạy ở mọi nơi. Build once...
+  [user]: Why do we need containers?...
+  [assistant]: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã đư...
+  [user]: What is Kubernetes?...
+  [assistant]: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã đư...
+  [user]: How does load balancing work?...
+  [assistant]: Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đ...
+  [user]: What is Redis used for?...
+  [assistant]: Đây là câu trả lời từ AI agent (mock). Trong production, đây...
+
+✅ Session history preserved across all instances via Redis!
+```
+
+- **Giải thích kết quả:** 5 request trong cùng `session_id` được Nginx phân tán qua cả 3 instance (`instance-415ad0`, `instance-9fd78a`, `instance-6ab913`), nhưng khi gọi `GET /chat/{session_id}/history` vẫn thu được đủ `10` message (5 cặp hỏi–đáp) theo đúng thứ tự nhờ toàn bộ lịch sử được lưu tập trung trong Redis.
+
+---
+
 ## AI log
 
 - **CP1 (Part 1):**
@@ -309,3 +389,7 @@ referrer-policy: strict-origin-when-cross-origin
   - *Hỏi gì:* Hỏi AI kiểm tra lại sự khác biệt về vai trò giữa Rate Limit (`429`) và Cost Guard (`402`) trong kiến trúc bảo vệ API LLM.
   - *Nhận gì:* Được nhắc chú ý sử dụng endpoint `/auth/token` với tài khoản `student` / `demo123` trong `04-api-gateway/production/auth.py` và che token trước khi lưu output vào bài.
   - *Tự sửa & kiểm tra:* Tự đọc `auth.py`, `rate_limiter.py`, `cost_guard.py`, cài `requirements.txt` vào `~/.venv-day14` trong WSL2, chạy cả bản `develop` và `production`, tự chạy vòng lặp `curl -i` kiểm chứng đủ các mã `401`, `200`, `429` và tổng hợp câu trả lời vào `MISSION_ANSWERS.md`.
+- **CP4 (Part 5):**
+  - *Hỏi gì:* Hỏi AI tóm tắt ngắn gọn ranh giới giữa liveness (`/health`) và readiness (`/ready`) khi chạy sau load balancer.
+  - *Nhận gì:* Được làm rõ `/ready` trả `503` để load balancer ngừng đẩy traffic mới lúc shutdown/mất dependency mà không cần restart container như `/health`.
+  - *Tự sửa & kiểm tra:* Tự chạy `05-scaling-reliability/develop/app.py` để test `/health`, `/ready` và gửi `SIGTERM` xem log graceful shutdown; sau đó chạy stack Docker Compose với `--scale agent=3` (`-p k5-day14-scaling`), chạy `test_stateless.py` kiểm chứng 5 request phân tán qua 3 instance vẫn giữ đủ 10 message trong Redis rồi dọn stack bằng `docker compose down -v`.
