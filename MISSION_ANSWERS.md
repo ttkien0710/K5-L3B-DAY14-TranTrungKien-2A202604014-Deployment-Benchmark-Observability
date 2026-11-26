@@ -375,6 +375,33 @@ Total messages: 10
 
 ---
 
+## Part 6: Final Project (`06-lab-complete/`)
+
+Kết quả chạy `python check_production_ready.py` trong WSL2:
+
+```text
+================================================================
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 41/41 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+================================================================
+```
+
+---
+
 ## AI log
 
 - **CP1 (Part 1):**
@@ -393,3 +420,7 @@ Total messages: 10
   - *Hỏi gì:* Hỏi AI tóm tắt ngắn gọn ranh giới giữa liveness (`/health`) và readiness (`/ready`) khi chạy sau load balancer.
   - *Nhận gì:* Được làm rõ `/ready` trả `503` để load balancer ngừng đẩy traffic mới lúc shutdown/mất dependency mà không cần restart container như `/health`.
   - *Tự sửa & kiểm tra:* Tự chạy `05-scaling-reliability/develop/app.py` để test `/health`, `/ready` và gửi `SIGTERM` xem log graceful shutdown; sau đó chạy stack Docker Compose với `--scale agent=3` (`-p k5-day14-scaling`), chạy `test_stateless.py` kiểm chứng 5 request phân tán qua 3 instance vẫn giữ đủ 10 message trong Redis rồi dọn stack bằng `docker compose down -v`.
+- **CP5 (Part 6):**
+  - *Hỏi gì:* Hỏi AI rà soát hợp đồng chấm điểm của `06-lab-complete/README.md` (cụ thể là yêu cầu `uvicorn` làm PID 1 cho `docker stop`, cấu trúc JSON log, và cách dùng Redis sorted set cho rate limit).
+  - *Nhận gì:* Được gợi ý dùng `exec uvicorn ...` trong `CMD` của `Dockerfile`, `uuid` kết hợp timestamp cho member của sorted set trong Redis, và `secrets.compare_digest` khi kiểm tra `X-API-Key`.
+  - *Tự sửa & kiểm tra:* Tự hoàn thiện các file trong `06-lab-complete/app/` (`config.py`, `redis_client.py`, `auth.py`, `rate_limiter.py`, `cost_guard.py`, `main.py`) cùng `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `.env.example`, `railway.toml`; chạy `python check_production_ready.py` chế độ đầy đủ trong WSL2 đạt `PASS 12/12` (`41/41 checks passed`, image `238 MB`).
