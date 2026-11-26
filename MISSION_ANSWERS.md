@@ -455,3 +455,7 @@ Kết quả chạy `python check_production_ready.py` trong WSL2:
   - *Hỏi gì:* Hỏi AI kiểm tra sự khác nhau giữa `railway.toml` và `render.yaml` khi deploy thư mục `06-lab-complete/` và tóm tắt pipeline trong `cloudbuild.yaml` / `service.yaml`.
   - *Nhận gì:* Được đối chiếu cấu trúc khai báo build, healthcheck, secret (`sync: false` / `generateValue: true`) và các bước CI/CD trên Cloud Run.
   - *Tự sửa & kiểm tra:* Tự tạo Redis và Web Service trên Render trỏ vào `06-lab-complete`, cấu hình `AGENT_API_KEY` và `REDIS_URL` trên dashboard, chạy `curl` kiểm thử `/health` (200), `/ready` (200), `/ask` thiếu key (401) và có key (200), lưu 3 ảnh vào `screenshots/*.png`, chạy lại `check_production_ready.py --public-url` để xác nhận URL public hoạt động và hoàn thiện `DEPLOYMENT.md`.
+- **CP7 (Part 7 Bước 1):**
+  - *Hỏi gì:* Hỏi AI kiểm tra đối chiếu các keyword còn thiếu từ `eval_v2.json` cho hai câu `security-02` và `scaling-03` và giải thích vì sao `p95`/`p99` và `cost / câu đúng` phản ánh đúng hơn `avg` và `cost / câu`.
+  - *Nhận gì:* Được gợi ý bổ sung 2 entry vào `KNOWLEDGE_BASE` trong `mock_llm.py` (không sửa `golden_dataset.jsonl`) và đối chiếu cách `run_eval.py` trả exit code `0`/`1` để làm quality gate trong CI.
+  - *Tự sửa & kiểm tra:* Tự chạy `load_test.py` ở 4 mức concurrency (`1, 10, 50, 100`) và 3 mức `MOCK_SLOW_RATE` (`0, 0.03, 0.1`), chạy `eval/run_eval.py` cho v1, v2 và v2 sau khi sửa `KNOWLEDGE_BASE` đạt `23/23 (100.0%)` với 0 regression (`Quality gate ✅ PASS`), copy JSON sang `reports/` và điền số liệu thật vào `BENCHMARK_REPORT.md`.
