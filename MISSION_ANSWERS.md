@@ -77,9 +77,108 @@ Kết quả chạy kiểm thử bản `production` trong WSL2 (`cp .env.example 
 
 ---
 
+## Part 2: Docker
+
+### Exercise 2.1: Dockerfile questions (`02-docker/develop/Dockerfile`)
+
+1. **Base image:** `python:3.11` (bản đầy đủ của Python 3.11 trên Docker Hub, kèm sẵn nhiều công cụ hệ thống).
+2. **Working directory:** `/app` (`WORKDIR /app`).
+3. **Tại sao `COPY requirements.txt` trước `COPY . .` / `COPY app.py`:** Để tận dụng Docker layer cache. Khi chỉ sửa mã nguồn ứng dụng, các layer trước đó (`COPY requirements.txt` và `RUN pip install`) không thay đổi nên được tái sử dụng từ cache, tránh cài lại toàn bộ dependencies mỗi lần build.
+4. **Khác biệt giữa `CMD` và `ENTRYPOINT`:** `ENTRYPOINT` cố định lệnh thực thi chính của container (khó bị ghi đè, trừ khi truyền `--entrypoint`), còn `CMD` cung cấp lệnh mặc định hoặc tham số mặc định cho `ENTRYPOINT` và sẽ bị ghi đè nếu truyền thêm command khi `docker run`.
+
+### Exercise 2.2: Build và run (`my-agent:develop`)
+
+Lệnh build và chạy:
+```bash
+docker build -f 02-docker/develop/Dockerfile -t my-agent:develop .
+docker run -d -p 8000:8000 --name cp2-dev my-agent:develop
+curl -i -s -X POST "http://localhost:8000/ask?question=What%20is%20Docker%3F"
+```
+
+Kết quả thực tế:
+```text
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 08:45:41 GMT
+server: uvicorn
+content-length: 103
+content-type: application/json
+
+{"answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
+```
+
+### Exercise 2.3: Multi-stage build (`02-docker/production/Dockerfile`)
+
+- **Stage 1 (`builder`):** Dùng `python:3.11-slim`, cài công cụ biên dịch (`gcc`, `libpq-dev`) và cài các thư viện Python bằng `pip install --no-cache-dir --user -r requirements.txt` vào `/root/.local`.
+- **Stage 2 (`runtime`):** Dùng `python:3.11-slim`, tạo non-root user `appuser`, copy thư viện đã build từ Stage 1 (`/root/.local` -> `/home/appuser/.local`) cùng `main.py` và `utils/mock_llm.py`, cấu hình `HEALTHCHECK` và chạy `uvicorn` với quyền `appuser`.
+- **Tại sao image nhỏ hơn:** Không mang theo `gcc`, `libpq-dev`, cache của `apt` sang image cuối cùng, đồng thời dùng `python:3.11-slim` thay cho `python:3.11` bản đầy đủ.
+
+So sánh kích thước đo thực tế bằng `docker images | grep my-agent`:
+- `my-agent:develop`: `1.67GB` (1,670 MB)
+- `my-agent:advanced`: `240MB`
+- Chênh lệch: giảm `1,430 MB` (nhỏ hơn `85.6%`)
+
+### Exercise 2.4: Docker Compose stack (`02-docker/production/docker-compose.yml`)
+
+Sơ đồ kiến trúc stack:
+```text
+Client
+  │  (HTTP :80 / HTTPS :443)
+  ▼
+[nginx] (nginx:alpine, rate limit 10r/s, security headers)
+  │  (bridge network: internal -> upstream agent:8000)
+  ▼
+[agent] (FastAPI + uvicorn, non-root appuser, không expose port ra host)
+  ├──► [redis]  (redis:7-alpine, :6379, volume redis_data)
+  └──► [qdrant] (qdrant/qdrant:v1.9.0, :6333, volume qdrant_data)
+```
+
+- **Services được khởi chạy:** `redis`, `qdrant`, `agent` (chờ `redis` và `qdrant` ở trạng thái `healthy` nhờ `depends_on` + `condition: service_healthy`), và `nginx`.
+- **Cách giao tiếp:** Tất cả cùng nằm trong Docker bridge network `internal` và gọi nhau qua tên service (`agent:8000`, `redis://redis:6379/0`, `http://qdrant:6333`). Chỉ `nginx` mở port `80`/`443` ra máy host.
+
+Kết quả kiểm thử qua Nginx:
+```bash
+curl -i -s http://localhost/health
+```
+```text
+HTTP/1.1 200 OK
+Server: nginx
+Date: Thu, 26 Nov 2026 08:47:17 GMT
+Content-Type: application/json
+Content-Length: 96
+Connection: keep-alive
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+
+{"status":"ok","uptime_seconds":11.8,"version":"2.0.0","timestamp":"2026-11-26T08:47:17.177956"}
+```
+
+```bash
+curl -i -s -X POST http://localhost/ask -H "Content-Type: application/json" -d '{"question": "Explain microservices"}'
+```
+```text
+HTTP/1.1 200 OK
+Server: nginx
+Date: Thu, 26 Nov 2026 08:47:17 GMT
+Content-Type: application/json
+Content-Length: 103
+Connection: keep-alive
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+
+{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+```
+
+---
+
 ## AI log
 
 - **CP1 (Part 1):**
   - *Hỏi gì:* Hỏi AI giải thích thêm về cơ chế `lifespan` kết hợp `SIGTERM` trong FastAPI/Uvicorn và rà soát lại danh sách anti-patterns mình đã liệt kê khi đối chiếu `develop/app.py` với `production/app.py`.
   - *Nhận gì:* Được gợi ý bổ sung thêm mục cấu hình `CORSMiddleware` và đối chiếu các dòng code cụ thể giữa hai phiên bản.
   - *Tự sửa & kiểm tra:* Tự đọc lại từng dòng trong `01-localhost-vs-production/develop/app.py` và `production/{app.py,config.py}` để xác nhận vị trí dòng code, tự dựng môi trường WSL2 (Python 3.12.3 `posix`), chạy cả hai bản `develop` và `production`, dùng `curl` kiểm thử `/ask`, `/health`, `/ready` và ghi lại kết quả thực tế.
+- **CP2 (Part 2):**
+  - *Hỏi gì:* Hỏi AI kiểm tra lại giải thích về cơ chế Docker layer cache (`COPY requirements.txt` trước `COPY . .`), sự khác nhau giữa `CMD` và `ENTRYPOINT`, và cách tính % chênh lệch kích thước image giữa single-stage và multi-stage.
+  - *Nhận gì:* Được nhắc lưu ý kiểm tra trạng thái `healthy` của `agent` trước khi gọi qua Nginx để tránh lỗi `502 Bad Gateway` lúc container vừa khởi động.
+  - *Tự sửa & kiểm tra:* Tự build `my-agent:develop` (`1.67GB`) và `my-agent:advanced` (`240MB`) trong WSL2, chạy container develop để test `/ask`, bật stack Docker Compose (`nginx`, `agent`, `redis`, `qdrant`), test `/health` và `/ask` qua Nginx rồi dọn stack bằng `docker compose down -v`.
